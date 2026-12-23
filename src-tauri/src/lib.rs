@@ -27,6 +27,32 @@ pub fn run() {
         }
     };
     tauri::Builder::default()
+        .setup(|app| {
+            // The default macOS menu binds Cmd+W to "Close Window"; tabs own that shortcut here.
+            use tauri::menu::{MenuBuilder, SubmenuBuilder};
+            let app_menu = SubmenuBuilder::new(app, "LiteGrip")
+                .about(None)
+                .separator()
+                .hide()
+                .hide_others()
+                .show_all()
+                .separator()
+                .quit()
+                .build()?;
+            let edit = SubmenuBuilder::new(app, "Edit")
+                .undo()
+                .redo()
+                .separator()
+                .cut()
+                .copy()
+                .paste()
+                .select_all()
+                .build()?;
+            let window = SubmenuBuilder::new(app, "Window").minimize().maximize().fullscreen().build()?;
+            let menu = MenuBuilder::new(app).items(&[&app_menu, &edit, &window]).build()?;
+            app.set_menu(menu)?;
+            Ok(())
+        })
         .manage(app)
         .invoke_handler(tauri::generate_handler![rpc])
         .run(tauri::generate_context!())
