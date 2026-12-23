@@ -22,6 +22,8 @@ export function TableTab({ tab, active }: { tab: TableTabDef; active: boolean })
 
   const grid = useRef<GridHandle>(null);
   const session = useRef<string | null>(null);
+  /** Primary key columns, used as the default order on PostgreSQL so paging is stable. */
+  const pkOrder = useRef<string[]>([]);
   const [detail, setDetail] = useState<TableDetail | null>(null);
   const [result, setResult] = useState<QueryResult | null>(null);
   const [hasMore, setHasMore] = useState(false);
@@ -66,6 +68,7 @@ export function TableTab({ tab, active }: { tab: TableTabDef; active: boolean })
         let sql = `SELECT * FROM ${target}`;
         if (q.where.trim()) sql += ` WHERE ${q.where.trim()}`;
         if (q.order) sql += ` ORDER BY ${quoteIdent(driver, q.order.name)} ${q.order.dir.toUpperCase()}`;
+        else if (driver === "postgres" && pkOrder.current.length) sql += ` ORDER BY ${pkOrder.current.map((n) => quoteIdent(driver, n)).join(", ")}`;
         sql += ` LIMIT ${PAGE_SIZE + 1} OFFSET ${q.offset}`;
         const r = await rpc<QueryResult>("query_run", { sessionId, sql, maxRows: PAGE_SIZE + 1 });
         setHasMore(r.rows.length > PAGE_SIZE);
@@ -86,10 +89,13 @@ export function TableTab({ tab, active }: { tab: TableTabDef; active: boolean })
   useEffect(() => {
     if (!active || started.current || !cfg) return;
     started.current = true;
-    void load(query);
     void rpc<TableDetail>("meta_table", { connId: tab.connId, schema: tab.schema, table: tab.table })
-      .then(setDetail)
-      .catch((e) => toast(toApiError(e).message, "error"));
+      .then((d) => {
+        pkOrder.current = d.primaryKey;
+        setDetail(d);
+      })
+      .catch((e) => toast(toApiError(e).message, "error"))
+      .finally(() => void load(query));
     void connect(tab.connId)
       .then(() => loadSchema(tab.connId, tab.schema))
       .catch(() => {});
