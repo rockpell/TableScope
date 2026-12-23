@@ -1,0 +1,52 @@
+[package]
+name = "litegrip"
+version = "0.1.0"
+description = "Lightweight database client for MySQL and PostgreSQL"
+authors = ["rockpell"]
+edition = "2024"
+default-run = "litegrip"
+
+[lib]
+name = "litegrip_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "litegrip"
+path = "src/main.rs"
+
+[[bin]]
+name = "devbridge"
+path = "src/bin/devbridge.rs"
+required-features = ["devbridge"]
+
+[features]
+devbridge = ["dep:axum", "dep:tower-http"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net"] }
+mysql_async = { version = "0.37", default-features = false, features = ["minimal", "native-tls-tls"] }
+tokio-postgres = "0.7"
+postgres-native-tls = "0.5"
+native-tls = "0.2"
+futures-util = "0.3"
+uuid = { version = "1", features = ["v4"] }
+dirs = "7"
+roxmltree = "0.21"
+axum = { version = "0.8", optional = true }
+tower-http = { version = "0.7", features = ["cors"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+panic = "abort"
+strip = true
