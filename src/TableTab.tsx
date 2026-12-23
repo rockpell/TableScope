@@ -112,6 +112,8 @@ export function TableTab({ tab, active }: { tab: TableTabDef; active: boolean })
     setQuery(next);
     if (patch.where !== undefined) setTotal(null);
     await load(next);
+    // A different result set starts at its first row; a plain refresh keeps the scroll position.
+    if (Object.keys(patch).length) grid.current?.scrollToTop();
   };
 
   // ---- editability ----------------------------------------------------------
@@ -165,7 +167,11 @@ export function TableTab({ tab, active }: { tab: TableTabDef; active: boolean })
       return rows[copyFrom][c];
     });
     setInserted((list) => [...list, draft]);
-    requestAnimationFrame(() => grid.current?.select(base.length + inserted.length, Math.max(0, columns.findIndex((_, c) => !keyCols.has(c)))));
+    requestAnimationFrame(() => {
+      grid.current?.select(base.length + inserted.length, Math.max(0, columns.findIndex((_, c) => !keyCols.has(c))));
+      // Typing right after "add row" must land in the new row, not on the toolbar button.
+      grid.current?.focus();
+    });
   };
 
   const deleteRows = (r1: number, r2: number) => {
@@ -222,7 +228,9 @@ export function TableTab({ tab, active }: { tab: TableTabDef; active: boolean })
               .map((v, c) => (v === undefined ? null : literal(driver, v, columns[c].kind)))
               .filter((x) => x !== null)
               .join(", ")});`
-          : `INSERT INTO ${target} DEFAULT VALUES;`,
+          : driver === "mysql"
+            ? `INSERT INTO ${target} () VALUES ();`
+            : `INSERT INTO ${target} DEFAULT VALUES;`,
       );
     });
     return { changes, preview: lines.join("\n") };

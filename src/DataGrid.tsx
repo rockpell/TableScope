@@ -1,4 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import type { Cell, ColumnMeta } from "./api";
 import { toTsv } from "./sql";
 import { Icon, copyText, openMenu, useDrag } from "./ui";
@@ -23,6 +24,7 @@ export interface GridHandle {
   focus(): void;
   selection(): GridSelection | null;
   select(r: number, c: number): void;
+  scrollToTop(): void;
 }
 
 export interface GridProps {
@@ -171,6 +173,9 @@ export const DataGrid = forwardRef<GridHandle, GridProps>(function DataGrid(prop
       setSel({ ar: r, ac: c, fr: r, fc: c });
       reveal(r, c);
     },
+    scrollToTop: () => {
+      if (scroller.current) scroller.current.scrollTop = 0;
+    },
   }));
 
   const canEdit = (c: number) => !!props.editable && (props.editableCol?.(c) ?? true);
@@ -308,9 +313,12 @@ export const DataGrid = forwardRef<GridHandle, GridProps>(function DataGrid(prop
       setSel({ ar: 0, ac: 0, fr: lastR, fc: lastC });
       return;
     }
-    if (!mod && !e.altKey && e.key.length === 1 && canEdit(c)) {
-      e.preventDefault();
-      startEdit(r, c, e.key);
+    // Typing replaces the cell value. The editor is mounted and focused synchronously and the
+    // key event is left alone, so the browser delivers the character (or the IME composition)
+    // to the editor itself.
+    const printable = e.key.length === 1 || e.key === "Process" || e.nativeEvent.keyCode === 229;
+    if (!mod && !e.altKey && printable && canEdit(c) && props.rowClass?.(r) !== "del") {
+      flushSync(() => setEditing({ r, c, value: "" }));
     }
   };
 
