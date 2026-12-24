@@ -21,6 +21,7 @@ MySQL / PostgreSQL 용 가벼운 데스크톱 DB 클라이언트. Tauri(시스�
 ```bash
 pnpm install
 pnpm tauri build        # src-tauri/target/release/bundle/macos/TableScope.app
+pnpm install:app        # 빌드 후 /Applications/TableScope.app 으로 설치 (빌드 폴더의 앱은 지움)
 pnpm tauri dev          # 개발 실행
 ```
 
