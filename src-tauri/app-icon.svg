@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#343b5c"/>
+      <stop offset="1" stop-color="#151826"/>
+    </linearGradient>
+    <linearGradient id="head" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#5b9bff"/>
+      <stop offset="1" stop-color="#3574f0"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#ffd978"/>
+      <stop offset="1" stop-color="#f5a524"/>
+    </linearGradient>
+    <clipPath id="table">
+      <rect x="196" y="244" width="632" height="476" rx="52"/>
+    </clipPath>
+    <clipPath id="lens">
+      <circle cx="634" cy="606" r="138"/>
+    </clipPath>
+  </defs>
+
+  <!-- macOS icon grid: 824px rounded square centered in a 1024px canvas -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#bg)"/>
+  <rect x="101.5" y="101.5" width="821" height="821" rx="184.5" fill="none" stroke="#ffffff" stroke-opacity="0.10" stroke-width="3"/>
+
+  <!-- table -->
+  <g clip-path="url(#table)">
+    <rect x="196" y="244" width="632" height="476" fill="#eef2fb"/>
+    <rect x="196" y="244" width="632" height="116" fill="url(#head)"/>
+    <rect x="196" y="476" width="632" height="122" fill="#dfe6f6"/>
+    <g stroke="#b9c4dc" stroke-width="10">
+      <line x1="196" y1="476" x2="828" y2="476"/>
+      <line x1="196" y1="598" x2="828" y2="598"/>
+      <line x1="406" y1="360" x2="406" y2="720"/>
+      <line x1="617" y1="360" x2="617" y2="720"/>
+    </g>
+    <g stroke="#ffffff" stroke-opacity="0.45" stroke-width="10">
+      <line x1="406" y1="244" x2="406" y2="360"/>
+      <line x1="617" y1="244" x2="617" y2="360"/>
+    </g>
+  </g>
+
+  <!-- scope handle -->
+  <line x1="748" y1="720" x2="836" y2="808" stroke="#151826" stroke-opacity="0.55" stroke-width="92" stroke-linecap="round"/>
+  <line x1="748" y1="720" x2="836" y2="808" stroke="url(#ring)" stroke-width="64" stroke-linecap="round"/>
+
+  <!-- scope lens: the cells under it are drawn enlarged -->
+  <circle cx="634" cy="606" r="172" fill="#151826" fill-opacity="0.55"/>
+  <g clip-path="url(#lens)">
+    <rect x="480" y="450" width="320" height="320" fill="#ffffff"/>
+    <rect x="480" y="450" width="320" height="110" fill="#cfe0ff"/>
+    <g stroke="#3574f0" stroke-width="14">
+      <line x1="480" y1="560" x2="800" y2="560"/>
+      <line x1="480" y1="690" x2="800" y2="690"/>
+      <line x1="610" y1="450" x2="610" y2="770"/>
+    </g>
+    <rect x="640" y="600" width="96" height="26" rx="13" fill="#3574f0"/>
+    <rect x="640" y="640" width="60" height="22" rx="11" fill="#9db9f5"/>
+    <rect x="516" y="612" width="60" height="26" rx="13" fill="#9db9f5"/>
+  </g>
+  <circle cx="634" cy="606" r="138" fill="none" stroke="url(#ring)" stroke-width="44"/>
+</svg>
