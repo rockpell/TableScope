@@ -14,7 +14,20 @@ export interface ConnectionConfig {
   readOnly: boolean;
   color: string;
   group: string;
+  ssh: SshConfig;
 }
+
+/** Reaches the database through a bastion host with the system ssh client. */
+export interface SshConfig {
+  enabled: boolean;
+  host: string;
+  /** 0 leaves the port to ssh. */
+  port: number;
+  user: string;
+  keyPath: string;
+}
+
+export const noSsh = (): SshConfig => ({ enabled: false, host: "", port: 0, user: "", keyPath: "" });
 
 export type Cell = string | null;
 export type ColumnKind = "num" | "text" | "date" | "json" | "bin" | "bool";

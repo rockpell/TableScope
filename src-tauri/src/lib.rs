@@ -5,6 +5,7 @@ pub mod mysql;
 pub mod pg;
 pub mod sqlutil;
 pub mod store;
+pub mod tunnel;
 
 use std::sync::Arc;
 

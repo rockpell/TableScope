@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { rpc, toApiError } from "./api";
-import type { ConnectionConfig, Driver } from "./api";
+import { noSsh, rpc, toApiError } from "./api";
+import type { ConnectionConfig, Driver, SshConfig } from "./api";
 import { loadHistory } from "./history";
 import type { HistoryEntry } from "./history";
 import { formatDuration } from "./sql";
@@ -19,17 +19,20 @@ const blank = (): ConnectionConfig => ({
   readOnly: false,
   color: "",
   group: "",
+  ssh: noSsh(),
 });
 
 export function ConnectionDialog({ initial }: { initial: ConnectionConfig | null }) {
   const st = useStore.getState();
-  const [cfg, setCfg] = useState<ConnectionConfig>(initial ?? blank());
+  const [cfg, setCfg] = useState<ConnectionConfig>(() => (initial ? { ...initial, ssh: initial.ssh ?? noSsh() } : blank()));
   const [password, setPassword] = useState("");
   const [passwordTouched, setPasswordTouched] = useState(false);
   const [test, setTest] = useState<{ ok: boolean; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const isNew = !cfg.id;
   const set = (patch: Partial<ConnectionConfig>) => setCfg((c) => ({ ...c, ...patch }));
+  const setSsh = (patch: Partial<SshConfig>) => setCfg((c) => ({ ...c, ssh: { ...c.ssh, ...patch } }));
+  const sshIncomplete = cfg.ssh.enabled && !cfg.ssh.host.trim();
   const close = () => st.setDialog(null);
   // A stored password is kept unless the field was edited.
   const passwordArg = isNew || passwordTouched ? password : undefined;
@@ -38,8 +41,8 @@ export function ConnectionDialog({ initial }: { initial: ConnectionConfig | null
     setBusy(true);
     setTest(null);
     try {
-      const r = await rpc<{ version: string; tls: boolean | null; elapsedMs: number }>("conn_test", { config: cfg, password: passwordArg });
-      setTest({ ok: true, text: `${r.version}${r.tls === null ? "" : r.tls ? " · TLS 사용" : " · TLS 미사용"} · ${r.elapsedMs} ms` });
+      const r = await rpc<{ version: string; tls: boolean | null; ssh: boolean; elapsedMs: number }>("conn_test", { config: cfg, password: passwordArg });
+      setTest({ ok: true, text: `${r.version}${r.tls === null ? "" : r.tls ? " · TLS 사용" : " · TLS 미사용"}${r.ssh ? " · SSH 터널" : ""} · ${r.elapsedMs} ms` });
     } catch (e) {
       setTest({ ok: false, text: toApiError(e).message });
     } finally {
@@ -68,14 +71,14 @@ export function ConnectionDialog({ initial }: { initial: ConnectionConfig | null
       width={540}
       footer={
         <>
-          <button className="btn" disabled={busy || !cfg.host} onClick={() => void runTest()}>
+          <button className="btn" disabled={busy || !cfg.host || sshIncomplete} onClick={() => void runTest()}>
             연결 테스트
           </button>
           <span className="spacer" />
           <button className="btn" onClick={close}>
             취소
           </button>
-          <button className="btn primary" disabled={busy || !cfg.name.trim() || !cfg.host.trim()} onClick={() => void save()}>
+          <button className="btn primary" disabled={busy || !cfg.name.trim() || !cfg.host.trim() || sshIncomplete} onClick={() => void save()}>
             저장
           </button>
         </>
@@ -121,6 +124,36 @@ export function ConnectionDialog({ initial }: { initial: ConnectionConfig | null
           <option value="required">필수</option>
           <option value="disabled">사용 안 함</option>
         </select>
+        <label>SSH 터널</label>
+        <label className="check">
+          <input type="checkbox" checked={cfg.ssh.enabled} onChange={(e) => setSsh({ enabled: e.target.checked })} />
+          배스천 서버를 거쳐 접속 (호스트는 배스천에서 본 DB 주소)
+        </label>
+        {cfg.ssh.enabled && (
+          <>
+            <label>SSH 호스트</label>
+            <div className="row">
+              <input
+                className="grow"
+                spellCheck={false}
+                autoCapitalize="off"
+                value={cfg.ssh.host}
+                onChange={(e) => setSsh({ host: e.target.value.trim() })}
+                placeholder="bastion.example.com 또는 ~/.ssh/config 의 Host 별칭"
+              />
+              <input
+                className="port"
+                value={cfg.ssh.port || ""}
+                onChange={(e) => setSsh({ port: Math.min(65535, Number(e.target.value.replace(/\D/g, "")) || 0) })}
+                placeholder="22"
+              />
+            </div>
+            <label>SSH 사용자</label>
+            <input spellCheck={false} autoCapitalize="off" value={cfg.ssh.user} onChange={(e) => setSsh({ user: e.target.value.trim() })} placeholder="비우면 ~/.ssh/config 또는 현재 사용자" />
+            <label>키 파일</label>
+            <input spellCheck={false} autoCapitalize="off" value={cfg.ssh.keyPath} onChange={(e) => setSsh({ keyPath: e.target.value })} placeholder="비우면 ssh-agent 와 ~/.ssh/config 사용 (예: ~/.ssh/id_ed25519)" />
+          </>
+        )}
         <label>색상</label>
         <div className="colors">
           <button className={"color none" + (cfg.color === "" ? " on" : "")} onClick={() => set({ color: "" })} title="없음" />
@@ -180,7 +213,7 @@ export function ImportDialog() {
         const f = found[i];
         const production = /prod|운영|live/i.test(f.name);
         await rpc("conn_save", {
-          config: { id: "", name: f.name, driver: f.driver, host: f.host, port: f.port, user: f.user, database: f.database, ssl: "preferred", readOnly: production, color: production ? "red" : "", group: "" },
+          config: { id: "", name: f.name, driver: f.driver, host: f.host, port: f.port, user: f.user, database: f.database, ssl: "preferred", readOnly: production, color: production ? "red" : "", group: "", ssh: noSsh() },
         });
       }
       await st.reloadConnections();

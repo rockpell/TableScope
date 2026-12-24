@@ -10,6 +10,7 @@ MySQL / PostgreSQL 용 가벼운 데스크톱 DB 클라이언트. Tauri(시스�
 - 테이블 데이터: WHERE 필터, 정렬, 페이징, 셀 편집·행 추가·삭제 후 SQL 미리보기를 거쳐 한 트랜잭션으로 제출
 - 트랜잭션: 자동 커밋 / 수동(커밋·롤백 버튼)
 - 안전장치: 읽기 전용 연결(쓰기 문 차단 + 읽기 전용 세션), 연결 색상, WHERE 없는 UPDATE/DELETE·DROP·TRUNCATE 실행 전 확인
+- SSH 터널: 배스천 서버를 거쳐 접속 (아래 "SSH 터널" 참고)
 - IntelliJ/DataGrip 데이터 소스(.idea/dataSources.xml) 가져오기 (비밀번호 제외)
 - 비밀번호는 macOS 키체인에 저장
 
@@ -34,10 +35,19 @@ pnpm dev                                           # http://localhost:1420
 
 `TABLESCOPE_SECRETS=file` 은 비밀번호를 평문 파일에 쓰므로 테스트 DB에만 쓴다.
 
+## SSH 터널
+
+연결 편집 창에서 "SSH 터널"을 켜면 시스템 `ssh` 를 `-L` 로컬 포워딩으로 띄우고 그 포트로 DB에 접속한다. "호스트"에는 배스천에서 본 DB 주소를 적는다.
+
+- 인증은 `ssh` 에 맡긴다: ssh-agent, `~/.ssh/config`(Host 별칭, ProxyJump 포함), 또는 지정한 키 파일. SSH 비밀번호와 키 암호 입력은 지원하지 않는다(암호가 걸린 키는 `ssh-add` 로 에이전트에 등록).
+- 처음 접속하는 배스천은 터미널에서 `ssh <호스트>` 로 한 번 접속해 호스트 키를 등록해야 한다.
+- 터널은 연결마다 하나이고, 끊기면 다음 쿼리 때 다시 만든다. 연결을 끊거나 앱을 종료하면 `ssh` 프로세스도 종료된다.
+- `TABLESCOPE_SSH_CONFIG` 로 `ssh -F` 에 넘길 설정 파일을 바꿀 수 있다(테스트용).
+
 ## 데이터 위치
 
 `~/Library/Application Support/TableScope/` — `connections.json`(연결 정의), `kv/`(열린 탭, 콘솔 내용, 실행 기록).
 
 ## 아직 없는 것
 
-SSH 터널, 서버 인증서 검증(TLS는 암호화만 하고 인증서는 검증하지 않음), ERD, 저장 프로시저·트리거 탐색, 결과 그리드에서 조인 결과 편집.
+서버 인증서 검증(TLS는 암호화만 하고 인증서는 검증하지 않음), ERD, 저장 프로시저·트리거 탐색, 결과 그리드에서 조인 결과 편집.

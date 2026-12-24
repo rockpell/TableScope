@@ -29,6 +29,22 @@ pub struct ConnectionConfig {
     pub color: String,
     #[serde(default)]
     pub group: String,
+    #[serde(default)]
+    pub ssh: SshConfig,
+}
+
+/// Reaches the database through `ssh -L` on a bastion host. Authentication is left to the system
+/// ssh client (agent, `~/.ssh/config`, or `key_path`); passwords are not supported.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct SshConfig {
+    pub enabled: bool,
+    /// Host name or a `Host` alias from `~/.ssh/config`.
+    pub host: String,
+    /// 0 leaves the port to ssh (22 or whatever the ssh config says).
+    pub port: u16,
+    pub user: String,
+    pub key_path: String,
 }
 
 fn default_ssl() -> String {

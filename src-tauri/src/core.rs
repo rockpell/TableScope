@@ -2,6 +2,7 @@
 
 use crate::model::*;
 use crate::store::Store;
+use crate::tunnel::Tunnels;
 use crate::{importer, mysql, pg, sqlutil};
 use mysql_async::prelude::Queryable;
 use serde::Deserialize;
@@ -37,6 +38,7 @@ struct Session {
     cfg: ConnectionConfig,
     password: String,
     default_schema: String,
+    tunnels: Arc<Tunnels>,
     inner: AsyncMutex<SessionInner>,
     cancel: Mutex<Option<CancelHandle>>,
 }
@@ -44,35 +46,22 @@ struct Session {
 impl Session {
     /// Makes sure a live connection exists. Returns true when a dropped connection was replaced.
     async fn ensure(&self, inner: &mut SessionInner) -> AppResult<bool> {
-        let alive = match &mut inner.backend {
-            Backend::None => false,
-            Backend::Mysql(conn) => inner.last_used.elapsed() < IDLE_PING_AFTER || conn.ping().await.is_ok(),
-            Backend::Pg(c) => !c.client.is_closed(),
-        };
+        // A connection that ran through an SSH tunnel is gone once that ssh process has exited.
+        let tunnel_up = !self.cfg.ssh.enabled || self.tunnels.is_running(&self.cfg.id);
+        let alive = tunnel_up
+            && match &mut inner.backend {
+                Backend::None => false,
+                Backend::Mysql(conn) => inner.last_used.elapsed() < IDLE_PING_AFTER || conn.ping().await.is_ok(),
+                Backend::Pg(c) => !c.client.is_closed(),
+            };
         if alive {
             return Ok(false);
         }
         inner.backend = Backend::None;
         *self.cancel.lock().unwrap() = None;
-        match self.cfg.driver {
-            Driver::Mysql => {
-                let (mut conn, _) = mysql::connect(&self.cfg, &self.password, Some(&self.default_schema)).await?;
-                if inner.manual_tx {
-                    conn.query_drop("SET autocommit = 0").await.map_err(mysql::map_err)?;
-                }
-                *self.cancel.lock().unwrap() = Some(CancelHandle::Mysql(conn.id()));
-                inner.backend = Backend::Mysql(conn);
-            }
-            Driver::Postgres => {
-                let conn = pg::connect(&self.cfg, &self.password).await?;
-                if !self.default_schema.is_empty() && self.default_schema != "public" {
-                    let sql = format!("SET search_path TO {}, public", sqlutil::quote_pg_ident(&self.default_schema));
-                    conn.client.batch_execute(&sql).await.map_err(pg::map_err)?;
-                }
-                let (token, tls) = conn.canceller();
-                *self.cancel.lock().unwrap() = Some(CancelHandle::Pg(token, tls));
-                inner.backend = Backend::Pg(conn);
-            }
+        let route = self.tunnels.resolve(&self.cfg.id, &self.cfg).await?;
+        if let Err(e) = self.open(&route, inner).await {
+            return Err(self.tunnels.annotate(&self.cfg.id, e).await);
         }
         inner.pg_in_tx = false;
         let reconnected = inner.connected_once;
@@ -83,10 +72,37 @@ impl Session {
         }
         Ok(reconnected)
     }
+
+    /// Opens the backend connection at `route`, which is `cfg` or the local end of its SSH tunnel.
+    async fn open(&self, route: &ConnectionConfig, inner: &mut SessionInner) -> AppResult<()> {
+        match self.cfg.driver {
+            Driver::Mysql => {
+                let (mut conn, _) = mysql::connect(route, &self.password, Some(&self.default_schema)).await?;
+                if inner.manual_tx {
+                    conn.query_drop("SET autocommit = 0").await.map_err(mysql::map_err)?;
+                }
+                *self.cancel.lock().unwrap() = Some(CancelHandle::Mysql(conn.id()));
+                inner.backend = Backend::Mysql(conn);
+            }
+            Driver::Postgres => {
+                let conn = pg::connect(route, &self.password).await?;
+                if !self.default_schema.is_empty() && self.default_schema != "public" {
+                    let sql = format!("SET search_path TO {}, public", sqlutil::quote_pg_ident(&self.default_schema));
+                    conn.client.batch_execute(&sql).await.map_err(pg::map_err)?;
+                }
+                let (token, tls) = conn.canceller();
+                *self.cancel.lock().unwrap() = Some(CancelHandle::Pg(token, tls));
+                inner.backend = Backend::Pg(conn);
+            }
+        }
+        Ok(())
+    }
 }
 
 struct MysqlPool {
     pool: mysql_async::Pool,
+    /// Port the pool dials; an SSH tunnel gets a new local port whenever it restarts.
+    port: u16,
 }
 
 pub struct App {
@@ -94,6 +110,7 @@ pub struct App {
     sessions: Mutex<HashMap<String, Arc<Session>>>,
     mysql_pools: AsyncMutex<HashMap<String, Arc<MysqlPool>>>,
     pg_meta: AsyncMutex<HashMap<String, Arc<AsyncMutex<Option<pg::PgConn>>>>>,
+    tunnels: Arc<Tunnels>,
 }
 
 #[derive(Deserialize)]
@@ -146,6 +163,7 @@ impl App {
             sessions: Mutex::new(HashMap::new()),
             mysql_pools: AsyncMutex::new(HashMap::new()),
             pg_meta: AsyncMutex::new(HashMap::new()),
+            tunnels: Arc::new(Tunnels::default()),
         })
     }
 
@@ -169,23 +187,43 @@ impl App {
     }
 
     async fn mysql_conn(&self, conn_id: &str) -> AppResult<mysql_async::Conn> {
-        let entry = {
-            let mut pools = self.mysql_pools.lock().await;
-            match pools.get(conn_id) {
-                Some(p) => p.clone(),
-                None => {
-                    let cfg = self.store.connection(conn_id)?;
-                    let password = self.store.get_secret(conn_id)?;
-                    // One probe decides whether this server speaks TLS; the pool then reuses that choice.
-                    let (probe, tls) = mysql::connect(&cfg, &password, None).await?;
-                    let _ = probe.disconnect().await;
-                    let entry = Arc::new(MysqlPool { pool: mysql::pool(&cfg, &password, tls) });
-                    pools.insert(conn_id.to_string(), entry.clone());
-                    entry
+        let cfg = self.store.connection(conn_id)?;
+        let route = self.tunnels.resolve(conn_id, &cfg).await?;
+        let opened = async {
+            let entry = {
+                let mut pools = self.mysql_pools.lock().await;
+                match pools.get(conn_id) {
+                    Some(p) if p.port == route.port => p.clone(),
+                    _ => {
+                        let password = self.store.get_secret(conn_id)?;
+                        // One probe decides whether this server speaks TLS; the pool then reuses that choice.
+                        let (probe, tls) = mysql::connect(&route, &password, None).await?;
+                        let _ = probe.disconnect().await;
+                        let entry = Arc::new(MysqlPool { pool: mysql::pool(&route, &password, tls), port: route.port });
+                        if let Some(old) = pools.insert(conn_id.to_string(), entry.clone()) {
+                            let pool = old.pool.clone();
+                            tokio::spawn(async move {
+                                let _ = pool.disconnect().await;
+                            });
+                        }
+                        entry
+                    }
                 }
-            }
-        };
-        entry.pool.get_conn().await.map_err(mysql::map_err)
+            };
+            entry.pool.get_conn().await.map_err(mysql::map_err)
+        }
+        .await;
+        match opened {
+            Ok(conn) => Ok(conn),
+            Err(e) => Err(self.tunnels.annotate(conn_id, e).await),
+        }
+    }
+
+    /// Stops the SSH tunnel of a connection unless an open tab still depends on it.
+    fn close_tunnel_if_unused(&self, conn_id: &str) {
+        if !self.sessions.lock().unwrap().values().any(|s| s.cfg.id == conn_id) {
+            self.tunnels.close(conn_id);
+        }
     }
 
     async fn pg_slot(&self, conn_id: &str) -> Arc<AsyncMutex<Option<pg::PgConn>>> {
@@ -209,7 +247,11 @@ impl App {
                 let mut guard = slot.lock().await;
                 if guard.as_ref().map(|c| c.client.is_closed()).unwrap_or(true) {
                     let password = self.store.get_secret(&a.conn_id)?;
-                    *guard = Some(pg::connect(&cfg, &password).await?);
+                    let route = self.tunnels.resolve(&a.conn_id, &cfg).await?;
+                    *guard = Some(match pg::connect(&route, &password).await {
+                        Ok(conn) => conn,
+                        Err(e) => return Err(self.tunnels.annotate(&a.conn_id, e).await),
+                    });
                 }
                 let client = &guard.as_ref().unwrap().client;
                 match kind {
@@ -229,19 +271,36 @@ impl App {
             None => String::new(),
         };
         let started = Instant::now();
-        let (version, tls) = match a.config.driver {
-            Driver::Mysql => {
-                let (mut conn, tls) = mysql::connect(&a.config, &password, None).await?;
-                let v = mysql::server_version(&mut conn).await?;
-                let _ = conn.disconnect().await;
-                (v, Some(tls))
+        // The form may differ from the saved connection, so the test gets a tunnel of its own.
+        let tunnel_key = format!("test-{}", uuid::Uuid::new_v4());
+        let route = self.tunnels.resolve(&tunnel_key, &a.config).await?;
+        let tested = async {
+            match a.config.driver {
+                Driver::Mysql => {
+                    let (mut conn, tls) = mysql::connect(&route, &password, None).await?;
+                    let v = mysql::server_version(&mut conn).await?;
+                    let _ = conn.disconnect().await;
+                    Ok((v, Some(tls)))
+                }
+                Driver::Postgres => {
+                    let conn = pg::connect(&route, &password).await?;
+                    Ok((pg::server_version(&conn.client).await?, None))
+                }
             }
-            Driver::Postgres => {
-                let conn = pg::connect(&a.config, &password).await?;
-                (pg::server_version(&conn.client).await?, None)
-            }
+        }
+        .await;
+        let tested = match tested {
+            Ok(v) => Ok(v),
+            Err(e) => Err(self.tunnels.annotate(&tunnel_key, e).await),
         };
-        Ok(json!({ "version": version, "tls": tls, "elapsedMs": started.elapsed().as_millis() as u64 }))
+        self.tunnels.close(&tunnel_key);
+        let (version, tls): (String, Option<bool>) = tested?;
+        Ok(json!({
+            "version": version,
+            "tls": tls,
+            "ssh": a.config.ssh.enabled,
+            "elapsedMs": started.elapsed().as_millis() as u64,
+        }))
     }
 
     async fn query_run(&self, a: SessionArgs) -> AppResult<J> {
@@ -254,11 +313,12 @@ impl App {
         let max_rows = a.max_rows.unwrap_or(500).clamp(1, MAX_ROWS_LIMIT);
         let mut guard = session.inner.lock().await;
         let reconnected = session.ensure(&mut guard).await?;
+        let route = self.tunnels.resolve(&session.cfg.id, &session.cfg).await?;
         let SessionInner { backend, pg_in_tx, manual_tx, last_used, .. } = &mut *guard;
         let first = sqlutil::first_word(&a.sql);
         let result = match backend {
             Backend::Mysql(conn) => {
-                let r = mysql::run_query(conn, &a.sql, max_rows, Some((&session.cfg, &session.password))).await;
+                let r = mysql::run_query(conn, &a.sql, max_rows, Some((&route, &session.password))).await;
                 // Anything other than a server-reported error leaves the connection in an unknown state.
                 if matches!(&r, Err(e) if e.code.is_none()) {
                     *backend = Backend::None;
@@ -298,7 +358,10 @@ impl App {
             None => None,
         };
         match handle {
-            Some(CancelHandle::Mysql(id)) => mysql::kill_query(&session.cfg, &session.password, id).await?,
+            Some(CancelHandle::Mysql(id)) => {
+                let route = self.tunnels.resolve(&session.cfg.id, &session.cfg).await?;
+                mysql::kill_query(&route, &session.password, id).await?
+            }
             Some(CancelHandle::Pg(token, tls)) => pg::cancel(token, tls).await?,
             None => {}
         }
@@ -396,11 +459,15 @@ impl App {
                 if a.config.name.trim().is_empty() || a.config.host.trim().is_empty() {
                     return Err(AppError::msg("이름과 호스트는 필수입니다"));
                 }
+                if a.config.ssh.enabled && a.config.ssh.host.trim().is_empty() {
+                    return Err(AppError::msg("SSH 터널을 쓰려면 SSH 호스트가 필요합니다"));
+                }
                 let saved = self.store.save_connection(a.config)?;
                 if let Some(p) = a.password {
                     self.store.set_secret(&saved.id, &p)?;
                 }
                 self.drop_cached(&saved.id).await;
+                self.tunnels.close(&saved.id);
                 Ok(serde_json::to_value(saved)?)
             }
             "conn_delete" => {
@@ -408,12 +475,14 @@ impl App {
                 self.store.delete_connection(&id)?;
                 self.drop_cached(&id).await;
                 self.sessions.lock().unwrap().retain(|_, s| s.cfg.id != id);
+                self.tunnels.close(&id);
                 Ok(J::Null)
             }
             "conn_test" => self.conn_test(arg(args)?).await,
             "conn_disconnect" => {
                 let id = str_arg(&args, "connId");
                 self.drop_cached(&id).await;
+                self.close_tunnel_if_unused(&id);
                 Ok(J::Null)
             }
             "conn_import_scan" => {
@@ -435,6 +504,7 @@ impl App {
                     cfg,
                     password,
                     default_schema: a.schema,
+                    tunnels: self.tunnels.clone(),
                     inner: AsyncMutex::new(SessionInner {
                         backend: Backend::None,
                         last_used: Instant::now(),
