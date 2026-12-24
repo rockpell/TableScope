@@ -58,6 +58,8 @@ pub struct ColumnMeta {
     pub type_name: String,
     /// "num" | "text" | "date" | "json" | "bin" | "bool"
     pub kind: &'static str,
+    /// Schema, table and column the value was read from; empty for expressions.
+    pub schema: String,
     pub table: String,
     pub org_name: String,
 }

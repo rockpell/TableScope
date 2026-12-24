@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { rpc, toApiError } from "./api";
-import type { ApiError, QueryResult } from "./api";
+import type { ApiError, QueryResult, RowChange } from "./api";
+import { EditableResult } from "./EditableResult";
+import type { CellEdits } from "./EditableResult";
 import { SqlEditor } from "./editor";
 import type { EditorHandle, EditorMeta } from "./editor";
 import { addHistory } from "./history";
-import { ResultView } from "./ResultView";
 import { dangerOf, formatDuration, isDdl, splitStatements, topWords } from "./sql";
 import { COLORS, useStore } from "./store";
 import type { ConsoleTabDef } from "./store";
@@ -15,7 +16,13 @@ interface Entry {
   sql: string;
   result?: QueryResult;
   error?: ApiError;
+  /** Row limit the statement ran with, reused when the result is reloaded after an edit. */
+  maxRows: number;
+  /** Cell edits not yet submitted: row index -> column index -> new value. */
+  edits: CellEdits;
 }
+
+const NO_EDITS: CellEdits = new Map();
 
 let entrySeq = 1;
 const ROW_LIMITS = [500, 1000, 5000, 20000, 200000];
@@ -88,6 +95,8 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
     const target = editor.current.runTarget();
     const statements = splitStatements(target.text, driver);
     if (!statements.length) return;
+    const unsaved = entries.reduce((n, e) => n + e.edits.size, 0);
+    if (unsaved && !(await ask({ title: "변경 내용 버리기", body: `결과에서 수정하고 제출하지 않은 ${unsaved}행의 변경이 사라집니다.`, confirmLabel: "버리고 실행", danger: true }))) return;
     for (const s of statements) {
       const danger = dangerOf(s.text, driver);
       if (danger) {
@@ -104,7 +113,7 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
         const started = performance.now();
         try {
           const result = await rpc<QueryResult>("query_run", { sessionId, sql: s.text, maxRows });
-          out.push({ id: entrySeq++, sql: s.text, result });
+          out.push({ id: entrySeq++, sql: s.text, result, maxRows, edits: NO_EDITS });
           if (result.reconnected) toast("연결이 끊겨 다시 연결했습니다. 세션 변수와 트랜잭션은 초기화되었습니다");
           if (isDdl(s.text, driver)) schemaChanged = true;
           void addHistory(tab.connId, { sql: s.text, at: Date.now(), ms: result.elapsedMs, ok: true });
@@ -117,7 +126,7 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
             }
           }
         } catch (e) {
-          out.push({ id: entrySeq++, sql: s.text, error: toApiError(e) });
+          out.push({ id: entrySeq++, sql: s.text, error: toApiError(e), maxRows, edits: NO_EDITS });
           void addHistory(tab.connId, { sql: s.text, at: Date.now(), ms: Math.round(performance.now() - started), ok: false });
           break;
         }
@@ -125,12 +134,34 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
         setActiveEntry(out.length - 1);
       }
     } catch (e) {
-      out.push({ id: entrySeq++, sql: statements[0].text, error: toApiError(e) });
+      out.push({ id: entrySeq++, sql: statements[0].text, error: toApiError(e), maxRows, edits: NO_EDITS });
     }
     setEntries([...out]);
     setActiveEntry(out.length - 1);
     setRunning(false);
     if (schemaChanged && tab.schema) void loadSchema(tab.connId, tab.schema, true).catch(() => {});
+  };
+
+  const patchEntry = (id: number, patch: Partial<Entry>) => setEntries((list) => list.map((e) => (e.id === id ? { ...e, ...patch } : e)));
+
+  /** Writes edited result cells back, then runs the statement again to show what the table holds now. */
+  const applyEdits = async (entry: Entry, schema: string, table: string, changes: RowChange[]) => {
+    setRunning(true);
+    try {
+      const sessionId = await ensureSession();
+      const r = await rpc<{ affectedRows: number }>("table_apply", { sessionId, schema, table, changes });
+      toast(`${r.affectedRows}행을 반영했습니다`, "ok");
+      try {
+        const result = await rpc<QueryResult>("query_run", { sessionId, sql: entry.sql, maxRows: entry.maxRows });
+        patchEntry(entry.id, { result, edits: NO_EDITS });
+      } catch (e) {
+        // The write went through; keep the grid and tell the user it no longer reflects the table.
+        patchEntry(entry.id, { edits: NO_EDITS });
+        toast(`반영은 됐지만 결과를 다시 불러오지 못했습니다: ${toApiError(e).message}`, "error");
+      }
+    } finally {
+      setRunning(false);
+    }
   };
 
   const cancel = () => {
@@ -231,6 +262,7 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
               {entries.map((e, i) => (
                 <button key={e.id} className={"result-tab" + (i === activeEntry ? " on" : "") + (e.error ? " err" : "")} onClick={() => setActiveEntry(i)} title={e.sql}>
                   {e.error ? "오류" : e.result?.hasRows ? "결과" : "완료"} {i + 1}
+                  {e.edits.size > 0 && " ●"}
                   <span className="result-tab-sql">{e.sql.replace(/\s+/g, " ").slice(0, 28)}</span>
                 </button>
               ))}
@@ -254,12 +286,15 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
               </div>
             )}
             {current?.result?.hasRows && (
-              <ResultView
+              <EditableResult
                 key={current.id}
-                driver={driver}
-                exportName={current.result.columns.find((c) => c.table)?.table ?? "result"}
-                columns={current.result.columns}
-                rows={current.result.rows}
+                cfg={cfg}
+                sql={current.sql}
+                result={current.result}
+                edits={current.edits}
+                onEdits={(edits) => patchEntry(current.id, { edits })}
+                onSubmit={(schema, table, changes) => applyEdits(current, schema, table, changes)}
+                blocked={running ? "실행 중인 문장이 끝난 뒤 제출하세요" : manualTx ? "수동 트랜잭션 모드에서는 결과 편집을 제출할 수 없습니다. 자동 커밋으로 바꾸세요" : null}
                 footer={
                   <span className="foot-text">
                     {current.result.rows.length.toLocaleString()}

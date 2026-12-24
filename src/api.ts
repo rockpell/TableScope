@@ -36,6 +36,8 @@ export interface ColumnMeta {
   name: string;
   typeName: string;
   kind: ColumnKind;
+  /** Schema, table and column the value was read from; empty for expressions. */
+  schema: string;
   table: string;
   orgName: string;
 }

@@ -100,17 +100,49 @@ fn kind_of(type_name: &str) -> &'static str {
 
 /// Runs a statement over the simple query protocol so every value arrives as text.
 /// Column types come from a separate Parse step, which is skipped when it fails.
+/// Fills schema, table and column name for result columns that come straight from a table, which
+/// is what lets the result grid write edits back. Failures leave the columns marked as expressions.
+async fn resolve_origins(client: &Client, origins: &[(u32, i16)], columns: &mut [ColumnMeta]) {
+    let mut oids: Vec<u32> = origins.iter().map(|o| o.0).filter(|oid| *oid != 0).collect();
+    oids.sort_unstable();
+    oids.dedup();
+    if oids.is_empty() {
+        return;
+    }
+    let rows = client
+        .query(
+            "SELECT a.attrelid, a.attnum, n.nspname::text, c.relname::text, a.attname::text \
+             FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid JOIN pg_namespace n ON n.oid = c.relnamespace \
+             WHERE a.attrelid = ANY($1) AND a.attnum > 0 AND NOT a.attisdropped",
+            &[&oids],
+        )
+        .await;
+    let Ok(rows) = rows else { return };
+    let mut names: std::collections::HashMap<(u32, i16), (String, String, String)> = std::collections::HashMap::new();
+    for r in rows {
+        names.insert((r.get::<_, u32>(0), r.get::<_, i16>(1)), (r.get(2), r.get(3), r.get(4)));
+    }
+    for (col, origin) in columns.iter_mut().zip(origins) {
+        if let Some((schema, table, name)) = names.get(origin) {
+            col.schema = schema.clone();
+            col.table = table.clone();
+            col.org_name = name.clone();
+        }
+    }
+}
+
 pub async fn run_query(conn: &PgConn, sql: &str, max_rows: usize, describe: bool) -> AppResult<QueryResult> {
     let started = Instant::now();
     let mut out = QueryResult::default();
-    let types: Vec<String> = if describe {
-        match conn.client.prepare(sql).await {
-            Ok(stmt) => stmt.columns().iter().map(|c| c.type_().name().to_string()).collect(),
-            Err(_) => Vec::new(),
+    let mut types: Vec<String> = Vec::new();
+    // (table oid, attribute number) of each result column; 0 when it is not a plain table column.
+    let mut origins: Vec<(u32, i16)> = Vec::new();
+    if describe {
+        if let Ok(stmt) = conn.client.prepare(sql).await {
+            types = stmt.columns().iter().map(|c| c.type_().name().to_string()).collect();
+            origins = stmt.columns().iter().map(|c| (c.table_oid().unwrap_or(0), c.column_id().unwrap_or(0))).collect();
         }
-    } else {
-        Vec::new()
-    };
+    }
     let stream = conn.client.simple_query_raw(sql).await.map_err(map_err)?;
     futures_util::pin_mut!(stream);
     let mut first_set_done = false;
@@ -125,6 +157,7 @@ pub async fn run_query(conn: &PgConn, sql: &str, max_rows: usize, describe: bool
                             name: c.name().to_string(),
                             kind: kind_of(&type_name),
                             type_name,
+                            schema: String::new(),
                             table: String::new(),
                             org_name: c.name().to_string(),
                         });
@@ -164,6 +197,9 @@ pub async fn run_query(conn: &PgConn, sql: &str, max_rows: usize, describe: bool
             }
             _ => {}
         }
+    }
+    if out.has_rows && origins.len() == out.columns.len() {
+        resolve_origins(&conn.client, &origins, &mut out.columns).await;
     }
     out.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(out)

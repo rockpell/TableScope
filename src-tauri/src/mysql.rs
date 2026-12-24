@@ -243,6 +243,7 @@ pub async fn run_query(
                 name: c.name_str().into_owned(),
                 type_name: type_name(c.column_type(), c.flags(), binary),
                 kind: column_kind(c.column_type(), binary),
+                schema: c.schema_str().into_owned(),
                 table: c.org_table_str().into_owned(),
                 org_name: c.org_name_str().into_owned(),
             });

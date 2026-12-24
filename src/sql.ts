@@ -220,3 +220,100 @@ export function formatDuration(ms: number): string {
   if (ms < 60000) return `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)} s`;
   return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
 }
+
+type Token = { kind: "word" | "ident" | "other"; text: string; depth: number };
+
+function tokenize(sql: string, driver: Driver): Token[] {
+  const out: Token[] = [];
+  const n = sql.length;
+  let i = 0;
+  let depth = 0;
+  while (i < n) {
+    const c = sql[i];
+    const next = sql[i + 1];
+    if (/\s/.test(c)) {
+      i++;
+    } else if ((c === "-" && next === "-") || (c === "#" && driver === "mysql")) {
+      while (i < n && sql[i] !== "\n") i++;
+    } else if (c === "/" && next === "*") {
+      const close = sql.indexOf("*/", i + 2);
+      i = close < 0 ? n : close + 2;
+    } else if (c === "'" || c === '"' || c === "`") {
+      const backslash = driver === "mysql" && c !== "`";
+      i++;
+      let text = "";
+      while (i < n) {
+        if (backslash && sql[i] === "\\") {
+          i += 2;
+          continue;
+        }
+        if (sql[i] === c) {
+          if (sql[i + 1] !== c) break;
+          text += c;
+          i += 2;
+          continue;
+        }
+        text += sql[i];
+        i++;
+      }
+      i++;
+      const isIdent = c === "`" || (c === '"' && driver === "postgres");
+      out.push({ kind: isIdent ? "ident" : "other", text: isIdent ? text : "'", depth });
+    } else if (c === "$" && driver === "postgres" && /^\$[A-Za-z_]*\$/.test(sql.slice(i, i + 64))) {
+      const tag = /^\$[A-Za-z_]*\$/.exec(sql.slice(i, i + 64))![0];
+      const close = sql.indexOf(tag, i + tag.length);
+      i = close < 0 ? n : close + tag.length;
+      out.push({ kind: "other", text: "'", depth });
+    } else if (/[A-Za-z_\u0080-\uffff]/.test(c)) {
+      const start = i;
+      while (i < n && /[\w$\u0080-\uffff]/.test(sql[i])) i++;
+      out.push({ kind: "word", text: sql.slice(start, i), depth });
+    } else if (c === "(") {
+      out.push({ kind: "other", text: c, depth });
+      depth++;
+      i++;
+    } else if (c === ")") {
+      depth--;
+      out.push({ kind: "other", text: c, depth });
+      i++;
+    } else {
+      out.push({ kind: "other", text: c, depth });
+      i++;
+    }
+  }
+  return out;
+}
+
+const NOT_ROW_PRESERVING = new Set(["union", "intersect", "except", "join", "straight_join", "group", "having", "distinct", "into"]);
+const AFTER_TABLE = new Set(["where", "order", "limit", "offset", "fetch", "for", "lock", "window", "use", "force", "ignore", "tablesample"]);
+
+/**
+ * Returns the table of a plain `SELECT ... FROM one_table ...` statement. Returns null for joins,
+ * subqueries in FROM, set operations, grouping and anything else where a result row may not be
+ * exactly one row of one table — the cases in which writing an edited cell back would be a guess.
+ */
+export function singleTableOf(sql: string, driver: Driver): { schema: string | null; table: string } | null {
+  const top = tokenize(sql, driver).filter((t) => t.depth === 0);
+  const lower = (t: Token | undefined) => (t?.kind === "word" ? t.text.toLowerCase() : "");
+  if (lower(top[0]) !== "select") return null;
+  if (top.some((t) => NOT_ROW_PRESERVING.has(lower(t)))) return null;
+  const froms = top.map((t, i) => (lower(t) === "from" ? i : -1)).filter((i) => i >= 0);
+  if (froms.length !== 1) return null;
+  let i = froms[0] + 1;
+  const isName = (t: Token | undefined) => !!t && (t.kind === "ident" || (t.kind === "word" && !AFTER_TABLE.has(t.text.toLowerCase())));
+  const nameOf = (t: Token) => (t.kind === "word" && driver === "postgres" ? t.text.toLowerCase() : t.text);
+  if (!isName(top[i])) return null;
+  let schema: string | null = null;
+  let table = nameOf(top[i++]);
+  if (top[i]?.text === "." && top[i].kind === "other") {
+    if (!isName(top[i + 1])) return null;
+    schema = table;
+    table = nameOf(top[i + 1]);
+    i += 2;
+  }
+  if (lower(top[i]) === "as") i++;
+  if (isName(top[i]) && lower(top[i]) !== "as") i++;
+  const rest = top[i];
+  if (!rest || (rest.kind === "other" && rest.text === ";") || AFTER_TABLE.has(lower(rest))) return { schema, table };
+  return null;
+}
