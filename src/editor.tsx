@@ -1,9 +1,9 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import { Compartment, EditorState, Prec } from "@codemirror/state";
-import { EditorView, drawSelection, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { Compartment, EditorSelection, EditorState, Prec } from "@codemirror/state";
+import { EditorView, crosshairCursor, drawSelection, highlightActiveLine, highlightActiveLineGutter, highlightSpecialChars, keymap, lineNumbers, rectangularSelection } from "@codemirror/view";
+import { addCursorAbove, addCursorBelow, defaultKeymap, history, historyKeymap, indentWithTab, simplifySelection } from "@codemirror/commands";
 import { HighlightStyle, bracketMatching, indentOnInput, syntaxHighlighting } from "@codemirror/language";
-import { autocompletion, closeBrackets, closeBracketsKeymap, completionKeymap } from "@codemirror/autocomplete";
+import { autocompletion, closeBrackets, closeBracketsKeymap, closeCompletion, completionKeymap } from "@codemirror/autocomplete";
 import type { Completion, CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { MySQL, PostgreSQL, sql } from "@codemirror/lang-sql";
@@ -11,6 +11,69 @@ import type { SQLNamespace } from "@codemirror/lang-sql";
 import { tags as t } from "@lezer/highlight";
 import type { ColumnInfo, DbObject, Driver } from "./api";
 import { statementAt } from "./sql";
+
+const DOUBLE_TAP_MS = 500;
+
+/**
+ * IntelliJ-style caret cloning: tap Option, press it again and keep it held, then ArrowUp/ArrowDown
+ * adds a caret on the line above/below. Escape returns to a single caret.
+ */
+function doubleOptionCarets() {
+  let downAt = 0; // when the current Option press started
+  let cleanTap = false; // no other key was pressed during the current Option press
+  let tappedAt = 0; // when the last clean, short Option tap was released
+  let armed = false; // second press is being held
+  const reset = () => {
+    tappedAt = 0;
+    armed = false;
+  };
+  return Prec.highest(
+    EditorView.domEventHandlers({
+      keydown(e, view) {
+        if (e.key === "Alt") {
+          if (e.repeat) return false;
+          armed = tappedAt > 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && e.timeStamp - tappedAt < DOUBLE_TAP_MS;
+          tappedAt = 0;
+          downAt = e.timeStamp;
+          cleanTap = true;
+          return false;
+        }
+        cleanTap = false;
+        tappedAt = 0;
+        if (armed && e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
+          (e.key === "ArrowUp" ? addCursorAbove : addCursorBelow)(view);
+          e.preventDefault();
+          return true;
+        }
+        return false;
+      },
+      keyup(e) {
+        if (e.key !== "Alt") return false;
+        tappedAt = !armed && cleanTap && e.timeStamp - downAt < DOUBLE_TAP_MS ? e.timeStamp : 0;
+        armed = false;
+        return false;
+      },
+      mousedown(e, view) {
+        cleanTap = false;
+        reset();
+        // Option+Shift+click adds a caret. CodeMirror itself reads Shift as "extend the selection".
+        if (e.altKey && e.shiftKey && e.button === 0) {
+          const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
+          if (pos === null) return false;
+          view.dispatch({ selection: view.state.selection.addRange(EditorSelection.cursor(pos)), userEvent: "select.pointer" });
+          view.focus();
+          e.preventDefault();
+          return true;
+        }
+        return false;
+      },
+      blur() {
+        reset();
+        return false;
+      },
+    }),
+  );
+}
 
 export interface EditorMeta {
   /** schema -> objects */
@@ -154,10 +217,28 @@ export const SqlEditor = forwardRef<EditorHandle, Props>(function SqlEditor(prop
           history(),
           drawSelection(),
           EditorState.allowMultipleSelections.of(true),
+          // Option+drag selects a column block; Cmd+click adds a caret.
+          rectangularSelection({ eventFilter: (e) => e.altKey && !e.shiftKey }),
+          crosshairCursor(),
+          doubleOptionCarets(),
           indentOnInput(),
           syntaxHighlighting(highlight),
           bracketMatching(),
           closeBrackets(),
+          // Listed before autocompletion so that one Escape always collapses several carets, even
+          // while a completion is active.
+          Prec.highest(
+            keymap.of([
+              {
+                key: "Escape",
+                run: (view) => {
+                  if (view.state.selection.ranges.length < 2) return false;
+                  closeCompletion(view);
+                  return simplifySelection(view);
+                },
+              },
+            ]),
+          ),
           autocompletion({ icons: true, maxRenderedOptions: 80 }),
           highlightActiveLine(),
           highlightSelectionMatches(),
