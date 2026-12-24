@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { rpc, toApiError } from "./api";
 import type { ApiError, QueryResult, RowChange } from "./api";
 import { EditableResult } from "./EditableResult";
-import type { CellEdits } from "./EditableResult";
+import type { CellDiff, CellEdits, EditRecord } from "./EditableResult";
 import { SqlEditor } from "./editor";
 import type { EditorHandle, EditorMeta } from "./editor";
 import { addHistory } from "./history";
@@ -14,15 +14,54 @@ import { Icon, useDrag } from "./ui";
 interface Entry {
   id: number;
   sql: string;
+  /** When the statement started (epoch ms). */
+  at: number;
   result?: QueryResult;
   error?: ApiError;
   /** Row limit the statement ran with, reused when the result is reloaded after an edit. */
   maxRows: number;
   /** Cell edits not yet submitted: row index -> column index -> new value. */
   edits: CellEdits;
+  /** Present on the record of a grid-edit submission; `sql` then holds the generated UPDATEs. */
+  apply?: { table: string; diffs: CellDiff[]; affectedRows: number | null; ms: number };
+}
+
+/** The statements of one press of "run", kept in memory so earlier results can be looked at again. */
+interface Run {
+  id: number;
+  at: number;
+  entries: Entry[];
 }
 
 const NO_EDITS: CellEdits = new Map();
+const MAX_RUNS = 10;
+/** Older runs are dropped once the kept results exceed this many cells in total. */
+const MAX_KEPT_CELLS = 2_000_000;
+let runSeq = 1;
+
+const cellsOf = (run: Run) => run.entries.reduce((n, e) => n + (e.result ? e.result.rows.length * e.result.columns.length : 0), 0);
+
+/** Drops the oldest runs over the limits. The newest run and runs with unsubmitted edits stay. */
+function trimRuns(runs: Run[]): Run[] {
+  const kept: Run[] = [];
+  let cells = 0;
+  for (let i = runs.length - 1; i >= 0; i--) {
+    const run = runs[i];
+    const size = cellsOf(run);
+    const pinned = i === runs.length - 1 || run.entries.some((e) => e.edits.size > 0);
+    if (pinned || (kept.length < MAX_RUNS && cells + size <= MAX_KEPT_CELLS)) {
+      kept.unshift(run);
+      cells += size;
+    }
+  }
+  return kept;
+}
+
+const clock = (at: number) => {
+  const d = new Date(at);
+  return [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join(":");
+};
+const shown = (v: string | null) => (v === null ? "NULL" : v.length > 120 ? v.slice(0, 120) + "…" : v);
 
 let entrySeq = 1;
 const ROW_LIMITS = [500, 1000, 5000, 20000, 200000];
@@ -34,7 +73,8 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
   const { patchTab, toast, ask, connect, loadSchema, setDialog } = useStore.getState();
   const editor = useRef<EditorHandle>(null);
   const session = useRef<{ id: string; schema: string } | null>(null);
-  const [entries, setEntries] = useState<Entry[]>([]);
+  const [runs, setRuns] = useState<Run[]>([]);
+  const [activeRun, setActiveRun] = useState(0);
   const [activeEntry, setActiveEntry] = useState(0);
   const [running, setRunning] = useState(false);
   const [manualTx, setManualTx] = useState(false);
@@ -95,8 +135,6 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
     const target = editor.current.runTarget();
     const statements = splitStatements(target.text, driver);
     if (!statements.length) return;
-    const unsaved = entries.reduce((n, e) => n + e.edits.size, 0);
-    if (unsaved && !(await ask({ title: "변경 내용 버리기", body: `결과에서 수정하고 제출하지 않은 ${unsaved}행의 변경이 사라집니다.`, confirmLabel: "버리고 실행", danger: true }))) return;
     for (const s of statements) {
       const danger = dangerOf(s.text, driver);
       if (danger) {
@@ -105,15 +143,28 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
       }
     }
     setRunning(true);
-    const out: Entry[] = [];
+    const runId = runSeq++;
+    const runAt = Date.now();
+    let count = 0;
+    // Entries are appended one by one so edits made to an earlier result of this run are kept.
+    const push = (entry: Entry) => {
+      const index = count++;
+      setRuns((prev) => {
+        const run = prev.find((r) => r.id === runId);
+        return run ? prev.map((r) => (r.id === runId ? { ...r, entries: [...r.entries, entry] } : r)) : trimRuns([...prev, { id: runId, at: runAt, entries: [entry] }]);
+      });
+      setActiveRun(runId);
+      setActiveEntry(index);
+    };
     let schemaChanged = false;
     try {
       const sessionId = await ensureSession();
       for (const s of statements) {
         const started = performance.now();
+        const at = Date.now();
         try {
           const result = await rpc<QueryResult>("query_run", { sessionId, sql: s.text, maxRows });
-          out.push({ id: entrySeq++, sql: s.text, result, maxRows, edits: NO_EDITS });
+          push({ id: entrySeq++, sql: s.text, at, result, maxRows, edits: NO_EDITS });
           if (result.reconnected) toast("연결이 끊겨 다시 연결했습니다. 세션 변수와 트랜잭션은 초기화되었습니다");
           if (isDdl(s.text, driver)) schemaChanged = true;
           void addHistory(tab.connId, { sql: s.text, at: Date.now(), ms: result.elapsedMs, ok: true });
@@ -126,31 +177,55 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
             }
           }
         } catch (e) {
-          out.push({ id: entrySeq++, sql: s.text, error: toApiError(e), maxRows, edits: NO_EDITS });
+          push({ id: entrySeq++, sql: s.text, at, error: toApiError(e), maxRows, edits: NO_EDITS });
           void addHistory(tab.connId, { sql: s.text, at: Date.now(), ms: Math.round(performance.now() - started), ok: false });
           break;
         }
-        setEntries([...out]);
-        setActiveEntry(out.length - 1);
       }
     } catch (e) {
-      out.push({ id: entrySeq++, sql: statements[0].text, error: toApiError(e), maxRows, edits: NO_EDITS });
+      push({ id: entrySeq++, sql: statements[0].text, at: Date.now(), error: toApiError(e), maxRows, edits: NO_EDITS });
     }
-    setEntries([...out]);
-    setActiveEntry(out.length - 1);
     setRunning(false);
     if (schemaChanged && tab.schema) void loadSchema(tab.connId, tab.schema, true).catch(() => {});
   };
 
-  const patchEntry = (id: number, patch: Partial<Entry>) => setEntries((list) => list.map((e) => (e.id === id ? { ...e, ...patch } : e)));
+  const patchEntry = (id: number, patch: Partial<Entry>) =>
+    setRuns((prev) => prev.map((r) => (r.entries.some((e) => e.id === id) ? { ...r, entries: r.entries.map((e) => (e.id === id ? { ...e, ...patch } : e)) } : r)));
 
-  /** Writes edited result cells back, then runs the statement again to show what the table holds now. */
-  const applyEdits = async (entry: Entry, schema: string, table: string, changes: RowChange[]) => {
+  /**
+   * Writes edited result cells back, leaves a record of what was written next to the result, then
+   * runs the statement again to show what the table holds now.
+   */
+  const applyEdits = async (entry: Entry, changes: RowChange[], record: EditRecord) => {
     setRunning(true);
+    const at = Date.now();
+    const started = performance.now();
+    const log = (outcome: { affectedRows: number } | { error: ApiError }) => {
+      const ms = Math.round(performance.now() - started);
+      const affectedRows = "affectedRows" in outcome ? outcome.affectedRows : null;
+      const logged: Entry = {
+        id: entrySeq++,
+        sql: record.sql,
+        at,
+        maxRows: entry.maxRows,
+        edits: NO_EDITS,
+        error: "error" in outcome ? outcome.error : undefined,
+        apply: { table: record.table, diffs: record.diffs, affectedRows, ms },
+      };
+      setRuns((prev) => prev.map((r) => (r.entries.some((e) => e.id === entry.id) ? { ...r, entries: [...r.entries, logged] } : r)));
+      void addHistory(tab.connId, { sql: record.sql, at, ms, ok: affectedRows !== null, source: "edit" });
+    };
     try {
       const sessionId = await ensureSession();
-      const r = await rpc<{ affectedRows: number }>("table_apply", { sessionId, schema, table, changes });
-      toast(`${r.affectedRows}행을 반영했습니다`, "ok");
+      let applied: { affectedRows: number };
+      try {
+        applied = await rpc<{ affectedRows: number }>("table_apply", { sessionId, schema: record.schema, table: record.table, changes });
+      } catch (e) {
+        log({ error: toApiError(e) });
+        throw e;
+      }
+      log(applied);
+      toast(`${applied.affectedRows}행을 반영했습니다`, "ok");
       try {
         const result = await rpc<QueryResult>("query_run", { sessionId, sql: entry.sql, maxRows: entry.maxRows });
         patchEntry(entry.id, { result, edits: NO_EDITS });
@@ -188,7 +263,15 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
 
   if (!cfg) return <div className="pane-empty">연결이 삭제되었습니다</div>;
 
-  const current = entries[activeEntry];
+  const shownRun = runs.find((r) => r.id === activeRun) ?? runs[runs.length - 1];
+  const entries = shownRun?.entries ?? [];
+  const current = entries[Math.min(activeEntry, entries.length - 1)];
+  const runLabel = (r: Run) => {
+    const first = r.entries[0]?.sql.replace(/\s+/g, " ").slice(0, 40) ?? "";
+    const more = r.entries.filter((e) => !e.apply).length - 1;
+    const unsaved = r.entries.some((e) => e.edits.size > 0);
+    return `${clock(r.at)} · ${first}${more > 0 ? ` 외 ${more}문장` : ""}${unsaved ? " ●" : ""}`;
+  };
   const schemas = connState?.schemas ?? [];
   const color = COLORS[cfg.color];
 
@@ -251,31 +334,78 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
           ))}
         </select>
       </div>
-      <div className="editor-wrap" style={entries.length ? { height: editorH, flex: "none" } : { flex: 1 }}>
+      <div className="editor-wrap" style={runs.length ? { height: editorH, flex: "none" } : { flex: 1 }}>
         <SqlEditor ref={editor} value={tab.sql} driver={driver} schema={tab.schema} meta={meta} onChange={(sql) => patchTab(tab.id, { sql })} onRun={() => void run()} />
       </div>
-      {entries.length > 0 && (
+      {shownRun && (
         <>
           <div className="split-h" onMouseDown={drag} />
           <div className="results">
             <div className="result-tabs">
+              <select
+                className="tb-select run-select"
+                title={`이전 실행 결과 (이 콘솔에서 최근 ${MAX_RUNS}회, 앱을 끄면 사라짐)`}
+                value={shownRun.id}
+                onChange={(e) => {
+                  setActiveRun(Number(e.target.value));
+                  setActiveEntry(0);
+                }}
+              >
+                {[...runs].reverse().map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {runLabel(r)}
+                  </option>
+                ))}
+              </select>
               {entries.map((e, i) => (
-                <button key={e.id} className={"result-tab" + (i === activeEntry ? " on" : "") + (e.error ? " err" : "")} onClick={() => setActiveEntry(i)} title={e.sql}>
-                  {e.error ? "오류" : e.result?.hasRows ? "결과" : "완료"} {i + 1}
+                <button key={e.id} className={"result-tab" + (e === current ? " on" : "") + (e.error ? " err" : "")} onClick={() => setActiveEntry(i)} title={e.sql}>
+                  {e.apply ? (e.error ? "반영 실패" : "반영") : e.error ? "오류" : e.result?.hasRows ? "결과" : "완료"} {i + 1}
                   {e.edits.size > 0 && " ●"}
                   <span className="result-tab-sql">{e.sql.replace(/\s+/g, " ").slice(0, 28)}</span>
                 </button>
               ))}
               {running && <span className="running">실행 중…</span>}
             </div>
-            {current?.error && (
+            {current?.apply && (
+              <div className={"message" + (current.error ? " error" : "")}>
+                <div className={"message-title" + (current.error ? "" : " ok")}>
+                  {current.error ? current.error.message : `${current.apply.table} · ${current.apply.affectedRows?.toLocaleString()}행 반영 · ${formatDuration(current.apply.ms)}`}
+                </div>
+                <div className="message-sub">
+                  {clock(current.at)} · 결과 그리드에서 제출
+                  {current.error ? " · 반영되지 않았습니다 (전체 롤백)" : ""}
+                </div>
+                <table className="diff">
+                  <thead>
+                    <tr>
+                      <th>행</th>
+                      <th>컬럼</th>
+                      <th>이전 값</th>
+                      <th>{current.error ? "넣으려던 값" : "반영한 값"}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {current.apply.diffs.map((d, i) => (
+                      <tr key={i}>
+                        <td>{d.key}</td>
+                        <td>{d.column}</td>
+                        <td className={d.before === null ? "null" : ""}>{shown(d.before)}</td>
+                        <td className={d.after === null ? "null" : ""}>{shown(d.after)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+                <pre className="message-sql">{current.sql}</pre>
+              </div>
+            )}
+            {current?.error && !current.apply && (
               <div className="message error">
                 <div className="message-title">{current.error.message}</div>
                 {current.error.position != null && <div className="message-sub">위치: {current.error.position}번째 문자</div>}
                 <pre className="message-sql">{current.sql}</pre>
               </div>
             )}
-            {current?.result && !current.result.hasRows && (
+            {current?.result && !current.result.hasRows && !current.apply && (
               <div className="message">
                 <div className="message-title ok">
                   {current.result.affectedRows.toLocaleString()}행 영향 · {formatDuration(current.result.elapsedMs)}
@@ -293,11 +423,11 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
                 result={current.result}
                 edits={current.edits}
                 onEdits={(edits) => patchEntry(current.id, { edits })}
-                onSubmit={(schema, table, changes) => applyEdits(current, schema, table, changes)}
+                onSubmit={(changes, record) => applyEdits(current, changes, record)}
                 blocked={running ? "실행 중인 문장이 끝난 뒤 제출하세요" : manualTx ? "수동 트랜잭션 모드에서는 결과 편집을 제출할 수 없습니다. 자동 커밋으로 바꾸세요" : null}
                 footer={
                   <span className="foot-text">
-                    {current.result.rows.length.toLocaleString()}
+                    {clock(current.at)} · {current.result.rows.length.toLocaleString()}
                     {current.result.truncated ? "+" : ""}행 · {formatDuration(current.result.elapsedMs)}
                     {current.result.truncated && <span className="warn"> · 최대 행 수에서 잘렸습니다</span>}
                   </span>

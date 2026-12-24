@@ -11,6 +11,22 @@ import type { MenuItem } from "./ui";
 
 export type CellEdits = Map<number, Map<number, Cell>>;
 
+/** One changed value of a submitted edit, kept so the console can show what was written. */
+export interface CellDiff {
+  /** Primary key of the row, e.g. "id=11". */
+  key: string;
+  column: string;
+  before: Cell;
+  after: Cell;
+}
+
+export interface EditRecord {
+  schema: string;
+  table: string;
+  sql: string;
+  diffs: CellDiff[];
+}
+
 interface Props {
   cfg: ConnectionConfig;
   sql: string;
@@ -18,7 +34,7 @@ interface Props {
   edits: CellEdits;
   onEdits: (next: CellEdits) => void;
   /** Runs the changes on the console session and resolves once the result has been reloaded. */
-  onSubmit: (schema: string, table: string, changes: RowChange[]) => Promise<void>;
+  onSubmit: (changes: RowChange[], record: EditRecord) => Promise<void>;
   /** Set when the console cannot write right now (a statement is running, manual transaction). */
   blocked: string | null;
   footer: ReactNode;
@@ -130,11 +146,18 @@ export function EditableResult({ cfg, sql, result, edits, onEdits, onSubmit, blo
     const name = qualified(driver, target.schema, target.table);
     const changes: RowChange[] = [];
     const lines: string[] = [];
+    const diffs: CellDiff[] = [];
     [...edits.keys()].sort((a, b) => a - b).forEach((r) => {
       const key = pk!.map((n, k) => [n, base[r][pkIdx[k]]] as [string, Cell]);
       // Two result columns can show the same table column; the rightmost edit is the one written.
       const set = new Map<string, [Cell, string]>();
-      edits.get(r)!.forEach((v, c) => set.set(columns[c].orgName, [v, columns[c].kind]));
+      const before = new Map<string, Cell>();
+      edits.get(r)!.forEach((v, c) => {
+        set.set(columns[c].orgName, [v, columns[c].kind]);
+        before.set(columns[c].orgName, base[r][c]);
+      });
+      const rowKey = key.map(([n, v]) => `${n}=${v}`).join(", ");
+      set.forEach(([after], column) => diffs.push({ key: rowKey, column, before: before.get(column) ?? null, after }));
       changes.push({ op: "update", key, set: [...set].map(([n, [v]]) => [n, v]) });
       const assigns = [...set].map(([n, [v, kind]]) => `${quoteIdent(driver, n)} = ${literal(driver, v, kind)}`);
       const where = pk!.map((n, k) => `${quoteIdent(driver, n)} = ${literal(driver, base[r][pkIdx[k]], columns[pkIdx[k]].kind)}`);
@@ -149,7 +172,7 @@ export function EditableResult({ cfg, sql, result, edits, onEdits, onSubmit, blo
     if (!ok) return;
     setSubmitting(true);
     try {
-      await onSubmit(target.schema, target.table, changes);
+      await onSubmit(changes, { schema: target.schema, table: target.table, sql: lines.join("\n"), diffs });
     } catch (e) {
       toast(toApiError(e).message, "error");
     } finally {

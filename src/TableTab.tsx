@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { rpc, toApiError } from "./api";
 import type { Cell, QueryResult, RowChange, TableDetail } from "./api";
 import type { GridHandle, GridSelection } from "./DataGrid";
+import { addHistory } from "./history";
 import { ResultView } from "./ResultView";
 import { formatDuration, literal, qualified, quoteIdent } from "./sql";
 import { COLORS, useStore } from "./store";
@@ -254,12 +255,17 @@ export function TableTab({ tab, active }: { tab: TableTabDef; active: boolean })
     });
     if (!ok) return;
     setSubmitting(true);
+    const at = Date.now();
+    const started = performance.now();
+    const record = (ok: boolean) => void addHistory(tab.connId, { sql: preview, at, ms: Math.round(performance.now() - started), ok, source: "edit" });
     try {
       const sessionId = await ensureSession();
       const r = await rpc<{ affectedRows: number }>("table_apply", { sessionId, schema: tab.schema, table: tab.table, changes });
+      record(true);
       toast(`${r.affectedRows}행을 반영했습니다`, "ok");
       await load(query);
     } catch (e) {
+      record(false);
       toast(toApiError(e).message, "error");
     } finally {
       setSubmitting(false);

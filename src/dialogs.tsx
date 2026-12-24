@@ -393,6 +393,7 @@ export function HistoryDialog({ connId, onPick }: { connId: string; onPick: (sql
           >
             <div className="history-meta">
               <span className={h.ok ? "ok" : "error"}>{h.ok ? "성공" : "실패"}</span>
+              {h.source === "edit" && <span className="history-tag">편집 제출</span>}
               <span>{new Date(h.at).toLocaleString("ko-KR")}</span>
               <span>{formatDuration(h.ms)}</span>
             </div>
