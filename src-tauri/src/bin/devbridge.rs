@@ -2,7 +2,7 @@
 //! backend. Not part of the application bundle.
 
 use axum::{Json, Router, extract::State, http::StatusCode, routing::post};
-use litegrip_lib::core::App;
+use tablescope_lib::core::App;
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;

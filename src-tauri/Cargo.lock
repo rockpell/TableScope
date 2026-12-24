@@ -1808,28 +1808,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
-name = "litegrip"
-version = "0.1.0"
-dependencies = [
- "axum",
- "dirs",
- "futures-util",
- "mysql_async",
- "native-tls",
- "postgres-native-tls",
- "roxmltree",
- "security-framework",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tokio",
- "tokio-postgres",
- "tower-http 0.7.1",
- "uuid",
-]
-
-[[package]]
 name = "litemap"
 version = "0.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3323,6 +3301,28 @@ dependencies = [
  "pkg-config",
  "toml",
  "version-compare",
+]
+
+[[package]]
+name = "tablescope"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "dirs",
+ "futures-util",
+ "mysql_async",
+ "native-tls",
+ "postgres-native-tls",
+ "roxmltree",
+ "security-framework",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tokio",
+ "tokio-postgres",
+ "tower-http 0.7.1",
+ "uuid",
 ]
 
 [[package]]

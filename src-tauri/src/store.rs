@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-const KEYCHAIN_SERVICE: &str = "LiteGrip";
+const KEYCHAIN_SERVICE: &str = "TableScope";
 
 pub struct Store {
     dir: PathBuf,
@@ -18,11 +18,11 @@ pub struct Store {
 
 impl Store {
     pub fn open() -> AppResult<Store> {
-        let dir = match std::env::var("LITEGRIP_DATA_DIR") {
+        let dir = match std::env::var("TABLESCOPE_DATA_DIR") {
             Ok(d) if !d.is_empty() => PathBuf::from(d),
             _ => dirs::data_dir()
                 .ok_or_else(|| AppError::msg("cannot resolve the user data directory"))?
-                .join("LiteGrip"),
+                .join("TableScope"),
         };
         std::fs::create_dir_all(dir.join("kv"))?;
         let connections = match std::fs::read(dir.join("connections.json")) {
@@ -33,7 +33,7 @@ impl Store {
         Ok(Store {
             dir,
             connections: Mutex::new(connections),
-            file_secrets: std::env::var("LITEGRIP_SECRETS").as_deref() == Ok("file"),
+            file_secrets: std::env::var("TABLESCOPE_SECRETS").as_deref() == Ok("file"),
             secret_cache: Mutex::new(HashMap::new()),
         })
     }
@@ -194,7 +194,7 @@ mod keychain {
     use crate::model::{AppError, AppResult};
 
     pub fn set(_: &str, _: &str, _: &str) -> AppResult<()> {
-        Err(AppError::msg("secret storage is only implemented for macOS; set LITEGRIP_SECRETS=file"))
+        Err(AppError::msg("secret storage is only implemented for macOS; set TABLESCOPE_SECRETS=file"))
     }
     pub fn get(_: &str, _: &str) -> AppResult<Option<String>> {
         Ok(None)

@@ -58,7 +58,7 @@ pub async fn connect(cfg: &ConnectionConfig, password: &str) -> AppResult<PgConn
         .user(&cfg.user)
         .password(password)
         .dbname(if cfg.database.is_empty() { "postgres" } else { &cfg.database })
-        .application_name("LiteGrip")
+        .application_name("TableScope")
         .connect_timeout(Duration::from_secs(10))
         .ssl_mode(match cfg.ssl.as_str() {
             "disabled" => SslMode::Disable,

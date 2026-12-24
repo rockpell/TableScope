@@ -1,17 +1,17 @@
 [package]
-name = "litegrip"
+name = "tablescope"
 version = "0.1.0"
 description = "Lightweight database client for MySQL and PostgreSQL"
 authors = ["rockpell"]
 edition = "2024"
-default-run = "litegrip"
+default-run = "tablescope"
 
 [lib]
-name = "litegrip_lib"
+name = "tablescope_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "litegrip"
+name = "tablescope"
 path = "src/main.rs"
 
 [[bin]]

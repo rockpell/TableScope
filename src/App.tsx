@@ -113,7 +113,7 @@ export default function App() {
         <div className="panes">
           {tabs.length === 0 && (
             <div className="welcome">
-              <h1>LiteGrip</h1>
+              <h1>TableScope</h1>
               <table>
                 <tbody>
                   <tr><td>연결을 더블 클릭</td><td>스키마 펼치기</td></tr>

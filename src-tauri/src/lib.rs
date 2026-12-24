@@ -22,7 +22,7 @@ pub fn run() {
     let app = match core::App::new() {
         Ok(app) => Arc::new(app),
         Err(e) => {
-            eprintln!("LiteGrip startup failed: reason={e}");
+            eprintln!("TableScope startup failed: reason={e}");
             std::process::exit(1);
         }
     };
@@ -30,7 +30,7 @@ pub fn run() {
         .setup(|app| {
             // The default macOS menu binds Cmd+W to "Close Window"; tabs own that shortcut here.
             use tauri::menu::{MenuBuilder, SubmenuBuilder};
-            let app_menu = SubmenuBuilder::new(app, "LiteGrip")
+            let app_menu = SubmenuBuilder::new(app, "TableScope")
                 .about(None)
                 .separator()
                 .hide()

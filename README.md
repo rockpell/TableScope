@@ -1,4 +1,4 @@
-# LiteGrip
+# TableScope
 
 MySQL / PostgreSQL 용 가벼운 데스크톱 DB 클라이언트. Tauri(시스템 WebView) + Rust 백엔드 + React 프런트엔드.
 
@@ -17,7 +17,7 @@ MySQL / PostgreSQL 용 가벼운 데스크톱 DB 클라이언트. Tauri(시스�
 
 ```bash
 pnpm install
-pnpm tauri build        # src-tauri/target/release/bundle/macos/LiteGrip.app
+pnpm tauri build        # src-tauri/target/release/bundle/macos/TableScope.app
 pnpm tauri dev          # 개발 실행
 ```
 
@@ -27,16 +27,16 @@ UI를 일반 브라우저로 띄울 때는 개발용 브리지가 백엔드 역�
 
 ```bash
 cd src-tauri
-LITEGRIP_DATA_DIR=/tmp/litegrip-dev/data LITEGRIP_SECRETS=file \
+TABLESCOPE_DATA_DIR=/tmp/tablescope-dev/data TABLESCOPE_SECRETS=file \
   cargo run --features devbridge --bin devbridge   # 127.0.0.1:1430
 pnpm dev                                           # http://localhost:1420
 ```
 
-`LITEGRIP_SECRETS=file` 은 비밀번호를 평문 파일에 쓰므로 테스트 DB에만 쓴다.
+`TABLESCOPE_SECRETS=file` 은 비밀번호를 평문 파일에 쓰므로 테스트 DB에만 쓴다.
 
 ## 데이터 위치
 
-`~/Library/Application Support/LiteGrip/` — `connections.json`(연결 정의), `kv/`(열린 탭, 콘솔 내용, 실행 기록).
+`~/Library/Application Support/TableScope/` — `connections.json`(연결 정의), `kv/`(열린 탭, 콘솔 내용, 실행 기록).
 
 ## 아직 없는 것
 
