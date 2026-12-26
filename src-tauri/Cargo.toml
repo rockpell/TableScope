@@ -3,6 +3,7 @@ name = "tablescope"
 version = "0.1.0"
 description = "Lightweight database client for MySQL and PostgreSQL"
 authors = ["rockpell"]
+license = "MIT"
 edition = "2024"
 default-run = "tablescope"
 
