@@ -41,6 +41,8 @@ export interface ConfirmRequest {
   title: string;
   body: string;
   detail?: string;
+  /** Shows a button that copies `detail`; only for a detail that holds the complete SQL. */
+  copyDetail?: boolean;
   confirmLabel?: string;
   danger?: boolean;
   resolve: (ok: boolean) => void;

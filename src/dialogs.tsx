@@ -5,7 +5,7 @@ import { loadHistory } from "./history";
 import type { HistoryEntry } from "./history";
 import { formatDuration } from "./sql";
 import { COLORS, useStore } from "./store";
-import { Modal } from "./ui";
+import { Modal, copyText } from "./ui";
 
 const blank = (): ConnectionConfig => ({
   id: "",
@@ -416,6 +416,11 @@ export function ConfirmDialog() {
       width={req.detail ? 640 : 440}
       footer={
         <>
+          {req.detail && req.copyDetail && (
+            <button className="btn" onClick={() => void copyText(req.detail!).then(() => useStore.getState().toast("SQL을 복사했습니다", "ok"))}>
+              SQL 복사
+            </button>
+          )}
           <span className="spacer" />
           <button className="btn" onClick={() => settle(false)}>
             취소

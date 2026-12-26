@@ -250,6 +250,7 @@ export function TableTab({ tab, active }: { tab: TableTabDef; active: boolean })
       title: `${cfg!.name} · ${tab.table} 변경 제출`,
       body: `삭제 ${deleted.size}행, 수정 ${[...edits.keys()].filter((r) => !deleted.has(r)).length}행, 추가 ${inserted.length}행을 한 트랜잭션으로 적용합니다.`,
       detail: preview,
+      copyDetail: true,
       confirmLabel: "제출",
       danger: deleted.size > 0,
     });

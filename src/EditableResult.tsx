@@ -167,6 +167,7 @@ export function EditableResult({ cfg, sql, result, edits, onEdits, onSubmit, blo
       title: `${cfg.name} · ${target.table} 변경 제출`,
       body: `${changes.length}행을 한 트랜잭션으로 수정합니다. 한 행이라도 실패하면 전체를 되돌립니다.`,
       detail: lines.join("\n"),
+      copyDetail: true,
       confirmLabel: "제출",
     });
     if (!ok) return;

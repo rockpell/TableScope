@@ -692,6 +692,12 @@ kbd {
   color: var(--fg-dim);
   margin-top: 4px;
 }
+.message-actions {
+  margin-top: 12px;
+}
+.message-actions + .message-sql {
+  margin-top: 6px;
+}
 .message-sql {
   margin: 12px 0 0;
   padding: 8px 10px;

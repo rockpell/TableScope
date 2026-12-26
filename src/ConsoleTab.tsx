@@ -9,7 +9,7 @@ import { addHistory } from "./history";
 import { dangerOf, formatDuration, isDdl, splitStatements, topWords } from "./sql";
 import { COLORS, useStore } from "./store";
 import type { ConsoleTabDef } from "./store";
-import { Icon, useDrag } from "./ui";
+import { Icon, copyText, useDrag } from "./ui";
 
 interface Entry {
   id: number;
@@ -395,6 +395,11 @@ export function ConsoleTab({ tab, active }: { tab: ConsoleTabDef; active: boolea
                     ))}
                   </tbody>
                 </table>
+                <div className="message-actions">
+                  <button className="btn" onClick={() => void copyText(current.sql).then(() => toast("SQL을 복사했습니다", "ok"))}>
+                    SQL 복사
+                  </button>
+                </div>
                 <pre className="message-sql">{current.sql}</pre>
               </div>
             )}
