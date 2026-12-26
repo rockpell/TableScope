@@ -1,0 +1,48 @@
+# Local sample databases for trying TableScope by hand.
+#   pnpm db:up      start MySQL (127.0.0.1:13306) and PostgreSQL (127.0.0.1:15432)
+#   pnpm db:down    stop them, keep the data
+#   pnpm db:reset   delete the data and load the sample data again
+# The password is fixed and the ports are bound to 127.0.0.1 only. Do not reuse this setup elsewhere.
+name: tablescope-dev
+
+services:
+  mysql:
+    image: mysql:8.4
+    command: ["--character-set-server=utf8mb4", "--collation-server=utf8mb4_0900_ai_ci"]
+    environment:
+      MYSQL_ROOT_PASSWORD: tablescope
+      MYSQL_DATABASE: shop
+      MYSQL_USER: app
+      MYSQL_PASSWORD: tablescope
+    ports:
+      - "127.0.0.1:13306:3306"
+    volumes:
+      - mysql-data:/var/lib/mysql
+      - ./mysql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # TCP on purpose: the temporary server used while loading init scripts has networking off.
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uapp", "-ptablescope", "--silent"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: tablescope
+      POSTGRES_DB: shop
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "app", "-d", "shop", "-c", "select 1"]
+      interval: 3s
+      timeout: 3s
+      retries: 60
+
+volumes:
+  mysql-data:
+  postgres-data:

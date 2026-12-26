@@ -9,7 +9,10 @@
     "build": "tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
-    "install:app": "sh scripts/install.sh"
+    "install:app": "sh scripts/install.sh",
+    "db:up": "docker compose -f dev/docker-compose.yml up -d --wait",
+    "db:down": "docker compose -f dev/docker-compose.yml down",
+    "db:reset": "docker compose -f dev/docker-compose.yml down -v && docker compose -f dev/docker-compose.yml up -d --wait"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

@@ -40,6 +40,24 @@ pnpm dev                                           # http://localhost:1420
 
 `TABLESCOPE_SECRETS=file` 은 비밀번호를 평문 파일에 쓰므로 테스트 DB에만 쓴다.
 
+## 샘플 DB
+
+직접 써 보기 위한 MySQL 8.4 와 PostgreSQL 17 을 Docker 로 띄운다. 포트는 127.0.0.1 에만 열린다.
+
+```bash
+pnpm db:up      # 시작 (처음 한 번 샘플 데이터 적재)
+pnpm db:down    # 중지, 데이터 유지
+pnpm db:reset   # 데이터를 지우고 샘플 데이터를 다시 적재
+```
+
+| | MySQL | PostgreSQL |
+|---|---|---|
+| 호스트 / 포트 | 127.0.0.1 / 13306 | 127.0.0.1 / 15432 |
+| 사용자 / 비밀번호 | app / tablescope | app / tablescope |
+| 기본 스키마 / 데이터베이스 | shop | shop |
+
+`shop` 에 customers(3,000행), products(200), orders(20,000), order_items(약 40,000, 복합 기본 키), no_pk_log(기본 키 없음), 뷰 2개가 있고, `analytics` 에 events(5,000)가 있다. 정의는 `dev/mysql/init.sql`, `dev/postgres/init.sql`.
+
 ## SSH 터널
 
 연결 편집 창에서 "SSH 터널"을 켜면 시스템 `ssh` 를 `-L` 로컬 포워딩으로 띄우고 그 포트로 DB에 접속한다. "호스트"에는 배스천에서 본 DB 주소를 적는다.
